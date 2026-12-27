@@ -2104,6 +2104,63 @@ def test_visitor_text_reports_form_xobject_text_once() -> None:
     assert reports_b == [(0, "1111"), (1, "2222")]
 
 
+@pytest.mark.parametrize("extraction_mode", ["plain", "layout"])
+def test_extract_text__shared_title_block_revisions(extraction_mode: str) -> None:
+    """
+    Each sheet retains its own revision when title blocks reuse a nested drawing number.
+
+    This test is a regression test for issue #4660.
+    """
+    writer = PdfWriter()
+    font = writer._add_object(DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    }))
+    fonts = DictionaryObject({NameObject("/F1"): font})
+
+    def make_form(data: bytes, resources: DictionaryObject) -> DecodedStreamObject:
+        form = DecodedStreamObject()
+        form.update({
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+            NameObject("/BBox"): RectangleObject([0, 0, 240, 40]),
+            NameObject("/Resources"): resources,
+        })
+        form.set_data(data)
+        return form
+
+    reference = make_form(
+        b"BT /F1 12 Tf 10 12 Td (GJ-TEST-042) Tj ET",
+        DictionaryObject({NameObject("/Font"): fonts}),
+    )
+    shared_number = writer._add_object(reference)
+    for revision in (b"REV-A", b"REV-B"):
+        page = writer.add_blank_page(width=300, height=100)
+        title = make_form(
+            b"q /Ref Do Q BT /F1 12 Tf 164 12 Td (" + revision + b") Tj ET",
+            DictionaryObject({
+                NameObject("/Font"): fonts,
+                NameObject("/XObject"): DictionaryObject({NameObject("/Ref"): shared_number}),
+            }),
+        )
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/XObject"): DictionaryObject({NameObject("/Title"): writer._add_object(title)}),
+        })
+        contents = DecodedStreamObject()
+        contents.set_data(b"q 1 0 0 1 20 20 cm /Title Do Q")
+        page.replace_contents(contents)
+
+    buffer = BytesIO()
+    writer.write(buffer)
+    buffer.seek(0)
+    reader = PdfReader(buffer)
+    assert [page.extract_text(extraction_mode=extraction_mode).split() for page in reader.pages] == [
+        ["GJ-TEST-042", "REV-A"],
+        ["GJ-TEST-042", "REV-B"],
+    ]
+
+
 def test_simple_font_character_widths_with_differences_encoding() -> None:
     # This test was written by hpertuz-vzy
     def build() -> bytes:
